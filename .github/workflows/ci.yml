@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e ".[postgres,dev]"
+      - run: pip install -e ".[postgres,proactive,dev]"
       - run: ruff check . && ruff format --check .
       - run: pytest -q
       - name: Eval smoke set (demo model, plumbing check)
@@ -40,14 +40,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build and boot with Postgres
+        env: # act at once instead of after 10 and 30 minutes
+          FOLLOWUP_AGENT_MINUTES: "0"
+          FOLLOWUP_CUSTOMER_MINUTES: "0"
         run: |
           docker compose up -d --build --wait
           curl -fsS localhost:8000/healthz
           curl -fsS -X POST localhost:8000/v1/messages -H 'content-type: application/json' \
             -d '{"message_id":"ci-1","conversation_id":"15550100001","text":"כמה עולה סיור מודרך?"}' | tee out.json
           grep -q '"status":"replied"' out.json
+          # a customer asks for a person, and the agent drafts a message that waits for approval
+          curl -fsS -X POST localhost:8000/v1/messages -H 'content-type: application/json' \
+            -d '{"message_id":"ci-2","conversation_id":"15550100001","text":"אפשר לדבר עם נציג?"}'
+          curl -fsS -X POST localhost:8000/v1/followups/sweep | grep -q '"drafted":1'
           docker compose restart agent && docker compose up -d --wait
           curl -fsS localhost:8000/v1/conversations/15550100001 | grep -q 'כמה עולה סיור מודרך'
+          # the new process resumes the paused draft, and sends it exactly once
+          id="$(curl -fsS localhost:8000/v1/followups | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
+          curl -fsS -X POST "localhost:8000/v1/followups/$id/approve" | grep -q '"status":"sent"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "localhost:8000/v1/followups/$id/approve")" = 409
       - if: always()
         run: docker compose logs agent | tail -50
 

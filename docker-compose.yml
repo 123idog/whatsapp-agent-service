@@ -22,6 +22,9 @@ services:
     environment:
       DATABASE_URL: postgresql://agent:agent@db:5432/agent
       LLM_PROVIDER: ${LLM_PROVIDER:-demo}
+      FOLLOWUPS_ENABLED: ${FOLLOWUPS_ENABLED:-1}
+      FOLLOWUP_AGENT_MINUTES: ${FOLLOWUP_AGENT_MINUTES:-10}
+      FOLLOWUP_CUSTOMER_MINUTES: ${FOLLOWUP_CUSTOMER_MINUTES:-30}
     depends_on:
       db:
         condition: service_healthy

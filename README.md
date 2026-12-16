@@ -4,7 +4,7 @@
 ![python: 3.11–3.13](https://img.shields.io/badge/python-3.11%E2%80%933.13-blue)
 ![license: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-**A reference implementation of a production WhatsApp AI agent, in Hebrew, Arabic and English: idempotent webhooks, durable customer memory, tool calling, output guards, human handoff, and evals in CI.**
+**A reference implementation of a production WhatsApp AI agent, in Hebrew, Arabic and English: idempotent webhooks, durable customer memory, tool calling, output guards, human handoff, a proactive agent that follows up on its own, and evals in CI.**
 
 Most agent demos show the happy path: a message comes in, the model answers. What breaks in production is everything around it:
 
@@ -14,6 +14,7 @@ Most agent demos show the happy path: a message comes in, the model answers. Wha
 - **The model answers an Arabic speaker in English**, leaks a tool name, or leaves a `{{name}}` in the text.
 - **A person takes over the chat**, and the bot keeps talking over them.
 - **The model provider has a bad hour**, and customers get silence.
+- **The chat is handed to a person who never answers**, and nobody notices.
 
 This service handles each of those explicitly, and each has a test. The business is fictional (a bike rental and tours shop in Tel Aviv), and so is all the data.
 
@@ -95,6 +96,43 @@ One inbound message produces at most one reply:
 
 ---
 
+## Proactive follow-ups
+
+Everything above reacts to a message. This part acts when a message is *missing*: the bot handed a customer to a person, and nobody answered.
+
+```mermaid
+flowchart LR
+    CRON[Scheduler] -->|every few minutes| S[Sweep]
+    S -->|10 min, open hours| R[Remind the team]
+    S -->|30 min| W[Write a draft]
+    W --> C{Checks}
+    C -->|bad, once| W
+    C -->|bad twice| T[Fixed text]
+    C -->|ok| A[[Paused: waiting for approval]]
+    T --> A
+    A -->|approve| SEND[Send]
+    A -->|reject| X[Stop]
+```
+
+- **When to act is plain code**, not a model: minutes waited, opening hours, what was already done. One reminder and one message per wait, then it stops.
+- **Out of hours** nobody is reminded. The draft says when the business opens, and the team gets its reminder at opening time.
+- **A person approves every message** before it goes to a customer, and can change the wording.
+- **The pause is a LangGraph `interrupt`**, saved in Postgres. It can last hours, and the process that resumes it need not be the one that paused.
+
+| Failure | What the code does | Test |
+|---|---|---|
+| Two sweeps overlap, or two people press approve | The id is derived from the customer and the start of the wait, and every step is a compare-and-set under the conversation lock | `test_parallel_sweeps_act_once`, `test_approving_twice_sends_once` |
+| Restart while a draft waits | The graph resumes from its checkpoint | `test_draft_waits_for_approval_and_survives_a_restart`, `ci.yml` docker job |
+| Crash while writing a draft | The next sweep writes it again; nothing had reached the customer | `test_crash_while_drafting_is_recovered` |
+| The team answers first | The draft becomes `obsolete` and can no longer be sent | `test_human_reply_cancels_the_draft` |
+| "We open at 08:00" is approved at 08:05 | A draft expires at the next opening or closing, and a new one is written | `test_night_draft_is_replaced_in_the_morning` |
+| The model promises "5 minutes" or "20% off" | A number the customer never mentioned fails the check: one rewrite, then a fixed text | `test_invented_promise_is_rewritten` |
+| The channel fails while sending | Marked `failed` and never retried on its own: it may have been delivered | `test_failed_send_is_reported_and_never_retried` |
+
+Off by default. Install the `proactive` extra, set `FOLLOWUPS_ENABLED=1`, have a scheduler call `POST /v1/followups/sweep`, and report the team's answers to `POST /v1/conversations/{id}/agent-reply`. Without that last call the service cannot know that somebody answered.
+
+---
+
 ## Quick start
 
 ```bash
@@ -110,7 +148,7 @@ With a real model, copy `.env.example` to `.env` and set `LLM_PROVIDER=openai_co
 Without Docker:
 
 ```bash
-pip install -e ".[dev]"            # add ,postgres for Postgres
+pip install -e ".[dev]"            # add ,postgres for Postgres and ,proactive for follow-ups
 uvicorn agent_service.main:app     # in-memory store when DATABASE_URL is empty
 pytest
 ```
@@ -122,8 +160,12 @@ pytest
 | `POST` | `/v1/messages` | Send a message, get the reply back (any channel) |
 | `GET` | `/v1/conversations/{id}` | State, facts, lead, messages, turn records |
 | `POST` | `/v1/conversations/{id}/release` | A person hands the chat back to the bot |
+| `POST` | `/v1/conversations/{id}/agent-reply` | Record that a person answered (sends nothing) |
+| `POST` | `/v1/followups/sweep` | Find waiting customers and act; called by a scheduler |
+| `GET` | `/v1/followups?status=pending` | Drafts waiting for approval (also `approved`, `failed`) |
+| `POST` | `/v1/followups/{id}/approve`, `/reject` | Decide on a draft; approve takes an optional `text` |
 | `GET` / `POST` | `/webhooks/whatsapp` | WhatsApp Cloud API verification and inbound webhook |
-| `GET` | `/health`, `/healthz` | Liveness |
+| `GET` | `/health`, `/healthz` | Liveness (Cloud Run does not let `/healthz` through) |
 
 `/v1/*` requires `Authorization: Bearer $API_KEY` when `API_KEY` is set. On Cloud Run (or with `PUBLIC=1`) the service refuses to start without `API_KEY`, and rejects webhooks until `WHATSAPP_APP_SECRET` is set.
 
@@ -181,11 +223,12 @@ agent_service/
   catalog.py        catalog + IDF-weighted keyword retrieval
   channels.py       WhatsApp Cloud API: signature, parsing, sender
   llm/              OpenAI-compatible client (retries, fallback), scripted + demo models
+  proactive/        follow-ups: rules, LangGraph approval graph, sweep
   store/            Store contract, in-memory and Postgres implementations, schema.sql
   prompts/system.md
 evals/              scenarios + runner
 deploy/             Cloud Run deploy script
-tests/              66 tests; the store contract also runs against Postgres in CI
+tests/              unit and API tests; everything that stores state also runs on Postgres in CI
 ```
 
 ## Not in scope (yet)

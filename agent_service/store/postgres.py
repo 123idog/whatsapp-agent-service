@@ -3,10 +3,20 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from importlib import resources
 from typing import Any
 
-from .base import Claim, Conversation, Lead, Role, StoredMessage, TurnRecord
+from .base import (
+    Claim,
+    Conversation,
+    Followup,
+    FollowupStatus,
+    Lead,
+    Role,
+    StoredMessage,
+    TurnRecord,
+)
 
 _CONVERSATION_FIELDS = {"state", "language", "handoff_reason"}
 
@@ -96,11 +106,12 @@ class PostgresStore:
             (conversation_id,),
         )
         row = self._one(
-            "SELECT id, state, language, handoff_reason FROM conversations WHERE id = %s",
+            "SELECT id, state, language, handoff_reason, waiting_since "
+            "FROM conversations WHERE id = %s",
             (conversation_id,),
         )
         assert row is not None
-        return Conversation(id=row[0], state=row[1], language=row[2], handoff_reason=row[3])
+        return Conversation(*row)
 
     def update_conversation(self, conversation_id: str, **fields: Any) -> None:
         unknown = set(fields) - _CONVERSATION_FIELDS
@@ -113,6 +124,75 @@ class PostgresStore:
             f"UPDATE conversations SET {sets}, updated_at = now() WHERE id = %s",
             (*fields.values(), conversation_id),
         )
+
+    def start_waiting(self, conversation_id: str, at: datetime) -> None:
+        self._exec(
+            "UPDATE conversations SET waiting_since = COALESCE(waiting_since, %s) WHERE id = %s",
+            (at, conversation_id),
+        )
+
+    def stop_waiting(self, conversation_id: str) -> None:
+        self._exec(
+            "UPDATE conversations SET waiting_since = NULL WHERE id = %s", (conversation_id,)
+        )
+
+    def waiting_conversations(
+        self, after: datetime, until: datetime, limit: int
+    ) -> list[Conversation]:
+        rows = self._all(
+            "SELECT id, state, language, handoff_reason, waiting_since FROM conversations "
+            "WHERE state = 'human' AND waiting_since > %s AND waiting_since <= %s "
+            "ORDER BY waiting_since LIMIT %s",
+            (after, until, limit),
+        )
+        return [Conversation(*r) for r in rows]
+
+    def claim_followup(self, followup: Followup) -> bool:
+        row = self._one(
+            "INSERT INTO followups (id, conversation_id, kind, status, text, valid_until) "
+            "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING RETURNING id",
+            (
+                followup.id,
+                followup.conversation_id,
+                followup.kind,
+                followup.status,
+                followup.text,
+                followup.valid_until,
+            ),
+        )
+        return row is not None
+
+    def release_followup(self, followup_id: str) -> None:
+        self._exec("DELETE FROM followups WHERE id = %s", (followup_id,))
+
+    def get_followup(self, followup_id: str) -> Followup | None:
+        row = self._one(
+            "SELECT id, conversation_id, kind, status, text, valid_until FROM followups WHERE id = %s",
+            (followup_id,),
+        )
+        return Followup(*row) if row else None
+
+    def list_followups(self, status: FollowupStatus, limit: int) -> list[Followup]:
+        rows = self._all(
+            "SELECT id, conversation_id, kind, status, text, valid_until FROM followups "
+            "WHERE status = %s ORDER BY created_at LIMIT %s",
+            (status, limit),
+        )
+        return [Followup(*r) for r in rows]
+
+    def transition_followup(
+        self,
+        followup_id: str,
+        from_status: FollowupStatus,
+        to_status: FollowupStatus,
+        text: str | None = None,
+    ) -> bool:
+        row = self._one(
+            "UPDATE followups SET status = %s, text = COALESCE(%s, text), updated_at = now() "
+            "WHERE id = %s AND status = %s RETURNING id",
+            (to_status, text, followup_id, from_status),
+        )
+        return row is not None
 
     def append_message(self, conversation_id: str, role: Role, content: str) -> None:
         self._exec(

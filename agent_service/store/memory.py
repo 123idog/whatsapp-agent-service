@@ -5,9 +5,19 @@ from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
-from .base import Claim, Conversation, Lead, Role, StoredMessage, TurnRecord
+from .base import (
+    Claim,
+    Conversation,
+    Followup,
+    FollowupStatus,
+    Lead,
+    Role,
+    StoredMessage,
+    TurnRecord,
+)
 
 
 class MemoryStore:
@@ -23,6 +33,7 @@ class MemoryStore:
         self._facts: dict[str, dict[str, str]] = defaultdict(dict)
         self._leads: dict[str, Lead] = {}
         self._turns: list[TurnRecord] = []
+        self._followups: dict[str, Followup] = {}
 
     def init(self) -> None:
         pass
@@ -60,6 +71,60 @@ class MemoryStore:
             conv = self._conversations.setdefault(conversation_id, Conversation(conversation_id))
             for k, v in fields.items():
                 setattr(conv, k, v)
+
+    def start_waiting(self, conversation_id: str, at: datetime) -> None:
+        with self._guard:
+            conv = self._conversations.setdefault(conversation_id, Conversation(conversation_id))
+            conv.waiting_since = conv.waiting_since or at
+
+    def stop_waiting(self, conversation_id: str) -> None:
+        self.update_conversation(conversation_id, waiting_since=None)
+
+    def waiting_conversations(
+        self, after: datetime, until: datetime, limit: int
+    ) -> list[Conversation]:
+        with self._guard:
+            rows = [
+                replace(c)
+                for c in self._conversations.values()
+                if c.state == "human" and c.waiting_since and after < c.waiting_since <= until
+            ]
+        return sorted(rows, key=lambda c: c.waiting_since)[:limit]
+
+    def claim_followup(self, followup: Followup) -> bool:
+        with self._guard:
+            if followup.id in self._followups:
+                return False
+            self._followups[followup.id] = replace(followup)
+            return True
+
+    def release_followup(self, followup_id: str) -> None:
+        with self._guard:
+            self._followups.pop(followup_id, None)
+
+    def get_followup(self, followup_id: str) -> Followup | None:
+        with self._guard:
+            f = self._followups.get(followup_id)
+            return replace(f) if f else None
+
+    def list_followups(self, status: FollowupStatus, limit: int) -> list[Followup]:
+        with self._guard:
+            return [replace(f) for f in self._followups.values() if f.status == status][:limit]
+
+    def transition_followup(
+        self,
+        followup_id: str,
+        from_status: FollowupStatus,
+        to_status: FollowupStatus,
+        text: str | None = None,
+    ) -> bool:
+        with self._guard:
+            f = self._followups.get(followup_id)
+            if f is None or f.status != from_status:
+                return False
+            f.status = to_status
+            f.text = f.text if text is None else text
+            return True
 
     def append_message(self, conversation_id: str, role: Role, content: str) -> None:
         with self._guard:

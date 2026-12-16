@@ -2,6 +2,7 @@
   "business": {
     "name": {"hebrew": "פדאל אנד קו", "arabic": "بيدال آند كو", "english": "Pedal & Co."},
     "about": "Fictional bike rental, tours and repair shop on the Tel Aviv promenade. Open Sunday to Friday 08:00-19:00, closed Saturday.",
+    "opening_hours": {"sun": ["08:00", "19:00"], "mon": ["08:00", "19:00"], "tue": ["08:00", "19:00"], "wed": ["08:00", "19:00"], "thu": ["08:00", "19:00"], "fri": ["08:00", "14:00"]},
     "hours": "Sun-Thu 08:00-19:00, Fri 08:00-14:00, closed Sat"
   },
   "items": [
