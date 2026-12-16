@@ -84,6 +84,8 @@ def create_app(
     settings: Settings | None = None,
 ) -> FastAPI:
     settings = settings or (service.settings if service else Settings.from_env())
+    if settings.public and not settings.api_key:
+        raise RuntimeError("API_KEY is required when the service is publicly reachable")
     service = service or build_service(settings)
     sender = sender or build_sender(settings)
     app = FastAPI(title="whatsapp-agent-service", version="0.1.0")
@@ -94,6 +96,7 @@ def create_app(
         if settings.api_key and authorization != f"Bearer {settings.api_key}":
             raise HTTPException(status_code=401, detail="invalid or missing API key")
 
+    @app.get("/health")  # Cloud Run reserves some paths ending in "z"
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
@@ -147,6 +150,8 @@ def create_app(
                 settings.whatsapp_app_secret, raw, request.headers.get("x-hub-signature-256")
             ):
                 raise HTTPException(status_code=401, detail="bad signature")
+        elif settings.public:
+            raise HTTPException(status_code=503, detail="webhook is not configured")
         else:
             log.warning("WHATSAPP_APP_SECRET not set: webhook signature NOT verified")
         try:

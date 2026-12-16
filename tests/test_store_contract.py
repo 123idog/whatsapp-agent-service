@@ -108,3 +108,29 @@ def test_lock_serialises_one_conversation(any_store):
     a.join()
     b.join()
     assert events == ["a-in", "a-out", "b-in", "b-out"]
+
+
+def test_parallel_turns_do_not_starve_each_other_of_connections():
+    """As many turns as the pool has connections: each holds its lock, then must still query."""
+    url = postgres_url()
+    if not url:
+        pytest.skip("TEST_DATABASE_URL not set")
+    from agent_service.store.postgres import PostgresStore
+
+    s = PostgresStore(url, max_connections=2)
+    s.init()
+    all_locked, done = threading.Barrier(2), []
+
+    def turn():
+        c = cid()
+        with s.lock(c):
+            all_locked.wait(timeout=10)
+            done.append(s.get_or_create_conversation(c).id)
+
+    threads = [threading.Thread(target=turn, daemon=True) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+    assert len(done) == 2
+    s.close()

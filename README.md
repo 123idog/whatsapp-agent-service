@@ -123,9 +123,22 @@ pytest
 | `GET` | `/v1/conversations/{id}` | State, facts, lead, messages, turn records |
 | `POST` | `/v1/conversations/{id}/release` | A person hands the chat back to the bot |
 | `GET` / `POST` | `/webhooks/whatsapp` | WhatsApp Cloud API verification and inbound webhook |
-| `GET` | `/healthz` | Liveness |
+| `GET` | `/health`, `/healthz` | Liveness |
 
-`/v1/*` requires `Authorization: Bearer $API_KEY` when `API_KEY` is set.
+`/v1/*` requires `Authorization: Bearer $API_KEY` when `API_KEY` is set. On Cloud Run (or with `PUBLIC=1`) the service refuses to start without `API_KEY`, and rejects webhooks until `WHATSAPP_APP_SECRET` is set.
+
+### Deploy to Cloud Run
+
+```bash
+# once: store a direct (non-pooler) Postgres connection string as the DATABASE_URL secret
+PROJECT_ID=my-project ./deploy/cloud_run.sh
+```
+
+The script builds in the cloud, so no local Docker is needed. It generates `API_KEY` straight into Secret Manager and runs the service under an identity that can only read its two secrets. What changes compared with a local run:
+
+- **CPU stays on after the response.** The webhook acknowledges first and works in the background; by default Cloud Run throttles the CPU at that point and the reply can stall.
+- **Direct database connection.** The per-conversation lock is a session-level advisory lock, which a transaction pooler would break.
+- **Scales to zero, one instance at most.** Cheap for a demo; the first request after a quiet period is slow.
 
 ---
 
@@ -171,7 +184,8 @@ agent_service/
   store/            Store contract, in-memory and Postgres implementations, schema.sql
   prompts/system.md
 evals/              scenarios + runner
-tests/              61 tests; the store contract also runs against Postgres in CI
+deploy/             Cloud Run deploy script
+tests/              66 tests; the store contract also runs against Postgres in CI
 ```
 
 ## Not in scope (yet)
