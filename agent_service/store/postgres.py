@@ -17,11 +17,25 @@ class PostgresStore:
     def __init__(self, dsn: str, max_connections: int = 10) -> None:
         from psycopg_pool import ConnectionPool
 
-        self._pool = ConnectionPool(
-            dsn, min_size=1, max_size=max_connections, kwargs={"autocommit": True}, open=True
-        )
+        def pool(min_size: int) -> ConnectionPool:
+            return ConnectionPool(
+                dsn,
+                min_size=min_size,
+                max_size=max_connections,
+                kwargs={"autocommit": True},
+                # A managed database may drop idle connections; replace dead ones on checkout.
+                check=ConnectionPool.check_connection,
+                open=True,
+            )
+
+        # Locks and queries use separate pools. A turn holds its lock connection while it
+        # runs queries; with one shared pool, enough parallel turns would take every
+        # connection for locks and then all wait forever for one to query with.
+        self._pool = pool(1)
+        self._lock_pool = pool(0)
 
     def close(self) -> None:
+        self._lock_pool.close()
         self._pool.close()
 
     def init(self) -> None:
@@ -33,7 +47,7 @@ class PostgresStore:
     def lock(self, conversation_id: str):
         # Session-level advisory lock, held on a dedicated connection for the whole turn.
         # Works across processes and machines, unlike an in-process lock.
-        with self._pool.connection() as conn:
+        with self._lock_pool.connection() as conn:
             conn.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (conversation_id,))
             try:
                 yield

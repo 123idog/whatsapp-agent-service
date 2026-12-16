@@ -36,6 +36,37 @@ def test_healthz(setup):
     assert c.get("/healthz").json() == {"status": "ok"}
 
 
+def test_health_alias(setup):
+    c, _, _ = setup
+    r = c.get("/health")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+
+
+def _service(settings):
+    return AgentService(MemoryStore(), DemoLLM(), Catalog.load(), settings, clock=lambda: NOW)
+
+
+def test_public_service_refuses_to_start_without_api_key():
+    settings = Settings(public=True)
+    with pytest.raises(RuntimeError, match="API_KEY"):
+        create_app(_service(settings), LogSender(), settings)
+
+
+def test_public_webhook_is_closed_without_app_secret():
+    settings = Settings(public=True, api_key="test-key")
+    c = TestClient(create_app(_service(settings), LogSender(), settings))
+    assert c.post("/webhooks/whatsapp", json={"entry": []}).status_code == 503
+
+
+def test_cloud_run_is_detected_as_public(monkeypatch):
+    monkeypatch.delenv("PUBLIC", raising=False)
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    assert Settings.from_env().public is False
+    monkeypatch.setenv("K_SERVICE", "whatsapp-agent-service")
+    assert Settings.from_env().public is True
+
+
 def test_messages_requires_api_key(setup):
     c, _, _ = setup
     body = {"message_id": "m1", "conversation_id": "15550100001", "text": "היי"}

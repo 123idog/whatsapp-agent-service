@@ -27,6 +27,7 @@ class Settings:
     max_reply_chars: int = 700
 
     api_key: str = ""  # bearer token for /v1 endpoints; empty = open (local dev only)
+    public: bool = False  # reachable from the internet: refuse to run without auth
     whatsapp_verify_token: str = ""
     whatsapp_app_secret: str = ""
     whatsapp_token: str = ""
@@ -50,6 +51,8 @@ class Settings:
             history_messages=int(_env("HISTORY_MESSAGES", "20")),
             max_reply_chars=int(_env("MAX_REPLY_CHARS", "700")),
             api_key=_env("API_KEY"),
+            # Cloud Run always sets K_SERVICE, so the check cannot be forgotten there.
+            public=bool(_env("K_SERVICE")) or _env("PUBLIC").lower() in {"1", "true", "yes"},
             whatsapp_verify_token=_env("WHATSAPP_VERIFY_TOKEN"),
             whatsapp_app_secret=_env("WHATSAPP_APP_SECRET"),
             whatsapp_token=_env("WHATSAPP_TOKEN"),
