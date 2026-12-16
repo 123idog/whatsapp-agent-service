@@ -34,6 +34,9 @@ class Settings:
     followup_agent_minutes: int = 10  # remind the team after this long without a reply
     followup_customer_minutes: int = 30  # draft a message to the customer after this long
     agent_notify_url: str = ""  # reminders are POSTed here as JSON; empty = only logged
+    # A Google service account that may call the sweep with an identity token, no API key.
+    sweep_invoker: str = ""
+    sweep_audience: str = ""
 
     api_key: str = ""  # bearer token for /v1 endpoints; empty = open (local dev only)
     public: bool = False  # reachable from the internet: refuse to run without auth
@@ -63,6 +66,8 @@ class Settings:
             followup_agent_minutes=int(_env("FOLLOWUP_AGENT_MINUTES", "10")),
             followup_customer_minutes=int(_env("FOLLOWUP_CUSTOMER_MINUTES", "30")),
             agent_notify_url=_env("AGENT_NOTIFY_URL"),
+            sweep_invoker=_env("SWEEP_INVOKER"),
+            sweep_audience=_env("SWEEP_AUDIENCE"),
             api_key=_env("API_KEY"),
             # Cloud Run always sets K_SERVICE, so the check cannot be forgotten there.
             public=bool(_env("K_SERVICE")) or _flag("PUBLIC"),

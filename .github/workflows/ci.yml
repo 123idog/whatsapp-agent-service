@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e ".[postgres,proactive,dev]"
+      - run: pip install -e ".[postgres,proactive,gcp,dev]"
       - run: ruff check . && ruff format --check .
       - run: pytest -q
       - name: Eval smoke set (demo model, plumbing check)

@@ -178,7 +178,8 @@ PROJECT_ID=my-project ./deploy/cloud_run.sh
 
 The script builds in the cloud, so no local Docker is needed. It generates `API_KEY` straight into Secret Manager and runs the service under an identity that can only read its two secrets. What changes compared with a local run:
 
-- **CPU stays on after the response.** The webhook acknowledges first and works in the background; by default Cloud Run throttles the CPU at that point and the reply can stall.
+- **Follow-ups run on their own.** Cloud Scheduler calls the sweep every 5 minutes during opening hours. It proves who it is with a Google identity token that opens only that endpoint, so no key is stored in the job.
+- **CPU is billed only while a request runs**, so the schedule costs next to nothing. Set `CPU_ALWAYS_ON=1` before connecting WhatsApp: the webhook acknowledges first and works in the background, and otherwise Cloud Run throttles the CPU at that point and the reply can stall.
 - **Direct database connection.** The per-conversation lock is a session-level advisory lock, which a transaction pooler would break.
 - **Scales to zero, one instance at most.** Cheap for a demo; the first request after a quiet period is slow.
 

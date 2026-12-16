@@ -5,7 +5,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY agent_service ./agent_service
-RUN pip install --no-cache-dir ".[postgres,proactive]"
+RUN pip install --no-cache-dir ".[postgres,proactive,gcp]"
 
 RUN useradd --create-home --uid 10001 app
 USER app

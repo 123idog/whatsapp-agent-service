@@ -3,6 +3,8 @@
 Everything that depends on saved state runs twice: in memory, and (in CI) on Postgres.
 """
 
+import base64
+import json
 import threading
 import time
 import uuid
@@ -387,6 +389,41 @@ def test_api(world):
     state = c.get(f"/v1/conversations/{world.phone}", headers=auth).json()
     assert state["conversation"]["waiting_since"] is None
     assert state["messages"][-1] == {"role": "agent", "content": "היי, כאן דנה"}
+
+
+def test_scheduler_identity_opens_only_the_sweep(world, monkeypatch):
+    world.settings.sweep_invoker = "scheduler@example.iam"
+    world.settings.sweep_audience = "https://service.example"
+    seen = []
+
+    def verify(token, *, audience, email):
+        seen.append((audience, email))
+        return token == "good.jwt.token"
+
+    monkeypatch.setattr("agent_service.app.is_service_account", verify)
+    c = TestClient(create_app(world.agent, world.sender, world.settings, world.followups))
+
+    def status(method, path, token):
+        return c.request(method, path, headers={"Authorization": f"Bearer {token}"}).status_code
+
+    assert status("POST", "/v1/followups/sweep", "good.jwt.token") == 200
+    assert seen == [("https://service.example", "scheduler@example.iam")]
+    assert status("POST", "/v1/followups/sweep", "evil.jwt.token") == 401
+    assert status("POST", "/v1/followups/sweep", "test-key") == 200
+    assert status("GET", "/v1/followups", "good.jwt.token") == 401
+    assert status("POST", "/v1/followups/x/approve", "good.jwt.token") == 401
+
+
+def test_forged_identity_token_is_rejected():
+    pytest.importorskip("google.oauth2.id_token", exc_type=ImportError)
+    from agent_service.google_auth import is_service_account
+
+    def part(data):
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+
+    # An unsigned token that claims to be the scheduler.
+    token = f"{part({'alg': 'none'})}.{part({'email': 'b', 'email_verified': True})}."
+    assert not is_service_account(token, audience="a", email="b")
 
 
 def test_followups_are_off_by_default(world):

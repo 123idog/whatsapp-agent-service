@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from .catalog import Catalog
 from .channels import LogSender, Sender, WhatsAppCloudSender, parse_webhook, verify_signature
 from .config import Settings
+from .google_auth import is_service_account
 from .llm import LLM, DemoLLM, OpenAICompatLLM
 from .pipeline import AgentService, Inbound
 from .store import make_store
@@ -127,6 +128,16 @@ def create_app(
         if settings.api_key and authorization != f"Bearer {settings.api_key}":
             raise HTTPException(status_code=401, detail="invalid or missing API key")
 
+    def require_sweep_caller(authorization: str | None = Header(default=None)) -> None:
+        token = (authorization or "").removeprefix("Bearer ")
+        if settings.sweep_invoker and settings.sweep_audience and token.count(".") == 2:  # a JWT
+            if is_service_account(
+                token, audience=settings.sweep_audience, email=settings.sweep_invoker
+            ):
+                return
+            raise HTTPException(status_code=401, detail="identity token not accepted")
+        require_api_key(authorization)
+
     @app.get("/health")  # Cloud Run reserves some paths ending in "z"
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -168,7 +179,9 @@ def create_app(
         return {"state": "human"}
 
     if followups is not None:
-        _add_followup_routes(app, followups, Depends(require_api_key))
+        _add_followup_routes(
+            app, followups, Depends(require_api_key), Depends(require_sweep_caller)
+        )
 
     @app.get("/webhooks/whatsapp")
     def whatsapp_verify(
@@ -209,8 +222,10 @@ def create_app(
     return app
 
 
-def _add_followup_routes(app: FastAPI, followups: FollowupService, auth: Any) -> None:
-    @app.post("/v1/followups/sweep", dependencies=[auth])
+def _add_followup_routes(
+    app: FastAPI, followups: FollowupService, auth: Any, sweep_auth: Any
+) -> None:
+    @app.post("/v1/followups/sweep", dependencies=[sweep_auth])
     def sweep() -> dict[str, int]:
         """Called by a scheduler every few minutes."""
         return asdict(followups.sweep())
