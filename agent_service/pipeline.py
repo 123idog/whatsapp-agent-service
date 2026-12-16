@@ -29,7 +29,7 @@ from .catalog import Catalog
 from .config import Settings
 from .guards import check_reply
 from .llm import LLM, LLMError
-from .store import Store, TurnRecord
+from .store import Store, TurnRecord, followup_id
 from .text import Language, detect_language
 from .tools import ToolContext
 
@@ -113,6 +113,30 @@ class AgentService:
             self.store.complete_message(msg.message_id, outcome.reply)
             return outcome
 
+    def record_agent_reply(self, conversation_id: str, text: str) -> None:
+        """A person from the team answered the customer. They own the chat from here on."""
+        with self.store.lock(conversation_id):
+            self.store.get_or_create_conversation(conversation_id)
+            self.store.update_conversation(conversation_id, state="human")
+            self.store.append_message(conversation_id, "agent", text)
+            self._end_wait(conversation_id)
+
+    def release(self, conversation_id: str) -> None:
+        """A person hands the conversation back to the bot."""
+        with self.store.lock(conversation_id):
+            self.store.update_conversation(conversation_id, state="bot", handoff_reason=None)
+            self._end_wait(conversation_id)
+
+    def _end_wait(self, conversation_id: str) -> None:
+        conv = self.store.get_or_create_conversation(conversation_id)
+        if conv.waiting_since is None:
+            return
+        # A draft that nobody approved yet would now talk over the person who answered.
+        self.store.transition_followup(
+            followup_id("message", conv.id, conv.waiting_since), "pending", "obsolete"
+        )
+        self.store.stop_waiting(conv.id)
+
     def _process(self, msg: Inbound) -> Outcome:
         started = time.monotonic()
         conv = self.store.get_or_create_conversation(msg.conversation_id)
@@ -126,6 +150,7 @@ class AgentService:
 
         if conv.state == "human":
             # A person owns this conversation. The bot records the message and stays quiet.
+            self.store.start_waiting(conv.id, self._clock())
             return Outcome("human_active", None, conv.id, language)
 
         now = self._clock()
@@ -172,6 +197,8 @@ class AgentService:
                 ctx.handed_off = True
 
         self.store.append_message(conv.id, "assistant", reply)
+        if ctx.handed_off:
+            self.store.start_waiting(conv.id, now)
 
         turn.outcome = status
         turn.tool_calls = list(ctx.calls)

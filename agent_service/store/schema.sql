@@ -65,3 +65,33 @@ CREATE TABLE IF NOT EXISTS turns (
     created_at       timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS turns_conversation_idx ON turns (conversation_id, id);
+
+-- Proactive follow-ups ------------------------------------------------------------
+
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS waiting_since timestamptz;
+CREATE INDEX IF NOT EXISTS conversations_waiting_idx ON conversations (waiting_since)
+    WHERE waiting_since IS NOT NULL;
+
+-- Messages written by a person from the team ('agent') did not exist in the first version.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'messages_role_check_v2') THEN
+        ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_role_check;
+        ALTER TABLE messages ADD CONSTRAINT messages_role_check_v2
+            CHECK (role IN ('customer', 'assistant', 'agent'));
+    END IF;
+END $$;
+
+-- One row per reminder and one per message for each wait: the primary key is what stops
+-- a second one. LangGraph keeps its own tables (checkpoint*) for paused approvals.
+CREATE TABLE IF NOT EXISTS followups (
+    id               text PRIMARY KEY,
+    conversation_id  text NOT NULL REFERENCES conversations(id),
+    kind             text NOT NULL CHECK (kind IN ('reminder', 'message')),
+    status           text NOT NULL,
+    text             text NOT NULL DEFAULT '',
+    valid_until      timestamptz,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    updated_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS followups_status_idx ON followups (status, created_at);
